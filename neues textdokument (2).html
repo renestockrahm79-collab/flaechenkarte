@@ -1,0 +1,241 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="UTF-8">
+  <title>Satelliten-Flächenkarte</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+
+  <!-- Leaflet -->
+  <link rel="stylesheet" href="https://unpkg.com/leaflet/dist/leaflet.css" />
+  <script src="https://unpkg.com/leaflet/dist/leaflet.js"></script>
+
+  <!-- Leaflet Draw -->
+  <link rel="stylesheet" href="https://unpkg.com/leaflet-draw/dist/leaflet.draw.css" />
+  <script src="https://unpkg.com/leaflet-draw/dist/leaflet.draw.js"></script>
+
+  <!-- Geocoder -->
+  <link rel="stylesheet" href="https://unpkg.com/leaflet-control-geocoder/dist/Control.Geocoder.css" />
+  <script src="https://unpkg.com/leaflet-control-geocoder/dist/Control.Geocoder.js"></script>
+
+  <style>
+    #map { height: 100vh; width: 100%; }
+    #passwordBox {
+      position: absolute;
+      top: 50px; left: 10px;
+      background: white;
+      padding: 10px;
+      border: 1px solid #aaa;
+      z-index: 9999;
+    }
+    #fileInput {
+      position: absolute;
+      top: 100px; left: 10px;
+      background: white; padding: 5px;
+      z-index: 9999;
+      display:none;
+    }
+    #searchBox {
+      position: absolute;
+      top: 10px; left: 50%;
+      transform: translateX(-50%);
+      background: white; padding: 5px;
+      z-index: 9999;
+    }
+    #logoutBtn {
+      position: absolute;
+      top: 10px; right: 10px;
+      background: red; color: white;
+      padding: 5px 10px;
+      border: none; cursor: pointer;
+      display:none;
+      z-index: 9999;
+    }
+    .label {
+      font-size: 20px;
+      font-weight: bold;
+      color: red;
+    }
+  </style>
+</head>
+<body>
+
+<div id="map"></div>
+
+<!-- Login -->
+<div id="passwordBox">
+  <label>Passwort für Bearbeitung:</label>
+  <input type="password" id="pwInput">
+  <button onclick="checkPassword()">Login</button>
+</div>
+
+<!-- Datei Upload -->
+<input type="file" id="fileInput" accept=".kml,.geojson" />
+
+<!-- Suche (immer sichtbar) -->
+<div id="searchBox">
+  <input type="text" id="searchInput" placeholder="Nummer suchen...">
+  <button onclick="searchNumber()">Suchen</button>
+</div>
+
+<!-- Logout -->
+<button id="logoutBtn" onclick="logout()">Abmelden</button>
+
+<script>
+  // Karte initialisieren (Esri Satellit)
+  var map = L.map('map').setView([51.1657, 10.4515], 6);
+  L.tileLayer(
+    'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', {
+      attribution: 'Tiles © Esri, Earthstar Geographics'
+    }
+  ).addTo(map);
+
+  // Orts-Suchleiste
+  L.Control.geocoder().addTo(map);
+
+  // Layer für Flächen
+  var drawnItems = new L.FeatureGroup();
+  map.addLayer(drawnItems);
+
+  var drawControl = new L.Control.Draw({
+    edit: { featureGroup: drawnItems },
+    draw: {
+      polygon: true,
+      rectangle: true,
+      polyline: false,
+      circle: false,
+      marker: false,
+      circlemarker: false
+    }
+  });
+
+  var flaechenIndex = {}; // Nummer → Layer speichern
+
+  // Passwort Login
+  function checkPassword() {
+    var pw = document.getElementById("pwInput").value;
+    if (pw === "Stocki2025") {
+      map.addControl(drawControl);
+      document.getElementById("passwordBox").style.display = "none";
+      document.getElementById("fileInput").style.display = "block";
+      document.getElementById("logoutBtn").style.display = "block";
+      alert("Bearbeitungsmodus aktiviert!");
+    } else {
+      alert("Falsches Passwort!");
+    }
+  }
+
+  // Logout
+  function logout() {
+    map.removeControl(drawControl);
+    document.getElementById("passwordBox").style.display = "block";
+    document.getElementById("fileInput").style.display = "none";
+    document.getElementById("logoutBtn").style.display = "none";
+    alert("Abgemeldet.");
+  }
+
+  // Suche nach Nummer
+  function searchNumber() {
+    var val = document.getElementById("searchInput").value.trim();
+    if (flaechenIndex[val]) {
+      var layer = flaechenIndex[val];
+      map.fitBounds(layer.getBounds());
+      layer.setStyle({color: "blue", fillColor: "blue"});
+      setTimeout(() => {
+        layer.setStyle({color: layer.options._origColor, fillColor: layer.options._origColor});
+      }, 2000);
+    } else {
+      alert("Nummer nicht gefunden!");
+    }
+  }
+
+  // KML Farbkonvertierung (aabbggrr → #rrggbb)
+  function kmlColorToHex(kmlColor) {
+    if (!kmlColor || kmlColor.length !== 8) return "#ffff00"; 
+    let b = kmlColor.substring(2,4);
+    let g = kmlColor.substring(4,6);
+    let r = kmlColor.substring(6,8);
+    return "#" + r + g + b;
+  }
+
+  // Upload Handler
+  document.getElementById("fileInput").addEventListener("change", function(e) {
+    var file = e.target.files[0];
+    if (!file) return;
+
+    var reader = new FileReader();
+    reader.onload = function(event) {
+      var text = event.target.result;
+
+      if (file.name.endsWith(".kml")) {
+        var parser = new DOMParser();
+        var xmlDoc = parser.parseFromString(text, "text/xml");
+        var placemarks = xmlDoc.getElementsByTagName("Placemark");
+
+        for (var i = 0; i < placemarks.length; i++) {
+          let coords = placemarks[i].getElementsByTagName("coordinates")[0];
+          if (!coords) continue;
+
+          // Nummer aus <name>
+          let nameNode = placemarks[i].getElementsByTagName("name")[0];
+          let nummer = nameNode ? nameNode.textContent.trim() : "F" + (i+1);
+
+          // Farbe
+          let styleNode = placemarks[i].getElementsByTagName("color")[0];
+          let color = styleNode ? kmlColorToHex(styleNode.textContent.trim()) : "#ffff00";
+
+          var coordText = coords.textContent.trim();
+          var points = coordText.split(" ").map(function(c) {
+            var [lng, lat] = c.split(",").map(Number);
+            return [lat, lng];
+          });
+
+          var polygon = L.polygon(points, {
+            color: color,
+            fillColor: color,
+            fillOpacity: 0.5,
+            _origColor: color
+          }).addTo(drawnItems);
+
+          var center = polygon.getBounds().getCenter();
+          L.marker(center, {
+            icon: L.divIcon({ className: 'label', html: nummer })
+          }).addTo(drawnItems);
+
+          // Index speichern
+          flaechenIndex[nummer] = polygon;
+
+          // Rechtsklick für Farbe ändern
+          polygon.on("contextmenu", function(e) {
+            let newColor = prompt("Neue Farbe eingeben (z.B. red oder #00ff00):", this.options.color);
+            if (newColor) {
+              this.setStyle({ color: newColor, fillColor: newColor });
+              this.options._origColor = newColor;
+            }
+          });
+
+          map.fitBounds(polygon.getBounds());
+        }
+      } else if (file.name.endsWith(".geojson")) {
+        var geojson = JSON.parse(text);
+        var gLayer = L.geoJSON(geojson).addTo(drawnItems);
+        gLayer.eachLayer(function(layer) {
+          if (layer.getBounds) {
+            var nummer = "F" + (Object.keys(flaechenIndex).length+1);
+            var center = layer.getBounds().getCenter();
+            L.marker(center, {
+              icon: L.divIcon({ className: 'label', html: nummer })
+            }).addTo(drawnItems);
+            flaechenIndex[nummer] = layer;
+          }
+        });
+        map.fitBounds(gLayer.getBounds());
+      }
+    };
+    reader.readAsText(file);
+  });
+</script>
+
+</body>
+</html>
+
+
